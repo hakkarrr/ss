@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My Live Blog</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+        .container {
+            max-width: 960px;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen flex flex-col items-center">
+
+    <!-- Firestore and Firebase imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, orderBy, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Firebase Global Variables (MUST BE USED)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        setLogLevel('debug');
+
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+
+        let currentUser = null;
+        let userId = null;
+
+        // Admin user ID to allow editing/deleting posts.
+        // Replace this with your actual user ID after you sign in for the first time
+        // to grant yourself admin privileges on the hosted site.
+        const ADMIN_USER_ID = "YOUR_ADMIN_USER_ID_HERE";
+        
+        const loader = document.getElementById('loader');
+        const mainContent = document.getElementById('main-content');
+        const blogPostsContainer = document.getElementById('blog-posts-container');
+        const adminPanel = document.getElementById('admin-panel');
+        const postForm = document.getElementById('post-form');
+        const postIdField = document.getElementById('post-id');
+        const postTitleField = document.getElementById('post-title');
+        const postContentField = document.getElementById('post-content');
+        const userIdDisplay = document.getElementById('user-id-display');
+        const adminMessage = document.getElementById('admin-message');
+        const loginMessage = document.getElementById('login-message');
+
+        const showError = (message) => {
+            console.error(message);
+        };
+
+        const authUser = async () => {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                showError('Authentication error: ' + error.message);
+            }
+        };
+
+        const renderPosts = (posts) => {
+            blogPostsContainer.innerHTML = '';
+            if (posts.length === 0) {
+                blogPostsContainer.innerHTML = '<p class="text-center text-gray-500">No blog posts yet. Be the first to add one!</p>';
+                return;
+            }
+
+            posts.forEach(post => {
+                const postElement = document.createElement('div');
+                postElement.id = `post-${post.id}`;
+                postElement.classList.add('bg-white', 'p-6', 'rounded-xl', 'shadow-lg', 'mb-6', 'transition-transform', 'duration-300', 'hover:scale-105');
+                
+                const postDate = new Date(post.timestamp.seconds * 1000).toLocaleDateString("en-US", { year: 'numeric', month: 'long', day: 'numeric' });
+
+                postElement.innerHTML = `
+                    <div class="flex items-center justify-between mb-2">
+                        <h2 class="text-2xl font-bold text-gray-800">${post.title}</h2>
+                        <span class="text-sm text-gray-500">${postDate}</span>
+                    </div>
+                    <div class="prose max-w-none text-gray-600 mb-4">${post.content.replace(/\n/g, '<br>')}</div>
+                    <div class="text-sm text-gray-400">by ${post.author}</div>
+                    ${userId === ADMIN_USER_ID ? `
+                    <div class="mt-4 flex space-x-2">
+                        <button onclick="window.editPost('${post.id}', '${post.title.replace(/'/g, "\\'")}', '${post.content.replace(/'/g, "\\'").replace(/\n/g, "\\n")}')" class="px-4 py-2 bg-yellow-500 text-white rounded-full hover:bg-yellow-600 transition">Edit</button>
+                        <button onclick="window.deletePost('${post.id}')" class="px-4 py-2 bg-red-500 text-white rounded-full hover:bg-red-600 transition">Delete</button>
+                    </div>` : ''}
+                `;
+                blogPostsContainer.appendChild(postElement);
+            });
+        };
+
+        window.editPost = (id, title, content) => {
+            postIdField.value = id;
+            postTitleField.value = title;
+            postContentField.value = content.replace(/\\n/g, '\n');
+            postForm.scrollIntoView({ behavior: 'smooth' });
+        };
+
+        window.deletePost = async (id) => {
+            if (!currentUser || currentUser.uid !== ADMIN_USER_ID) {
+                showError("You do not have permission to delete this post.");
+                return;
+            }
+
+            try {
+                const docRef = doc(db, `artifacts/${appId}/public/data/blog_posts`, id);
+                await deleteDoc(docRef);
+                console.log("Document successfully deleted!");
+            } catch (error) {
+                showError("Error deleting document: " + error.message);
+            }
+        };
+
+        postForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+
+            if (!currentUser || currentUser.uid !== ADMIN_USER_ID) {
+                adminMessage.textContent = 'You are not the admin. You cannot add or update posts.';
+                return;
+            }
+
+            const id = postIdField.value;
+            const title = postTitleField.value.trim();
+            const content = postContentField.value.trim();
+
+            if (!title || !content) {
+                adminMessage.textContent = 'Please fill in both the title and content.';
+                return;
+            }
+
+            adminMessage.textContent = 'Saving post...';
+
+            try {
+                if (id) {
+                    // Update existing post
+                    const docRef = doc(db, `artifacts/${appId}/public/data/blog_posts`, id);
+                    await updateDoc(docRef, {
+                        title: title,
+                        content: content,
+                        timestamp: new Date()
+                    });
+                    adminMessage.textContent = 'Post updated successfully!';
+                } else {
+                    // Add new post
+                    await addDoc(collection(db, `artifacts/${appId}/public/data/blog_posts`), {
+                        title: title,
+                        content: content,
+                        author: 'Admin', // Hardcoded author for this example
+                        timestamp: new Date(),
+                        userId: currentUser.uid
+                    });
+                    adminMessage.textContent = 'New post added successfully!';
+                }
+                
+                // Clear the form
+                postIdField.value = '';
+                postTitleField.value = '';
+                postContentField.value = '';
+            } catch (error) {
+                showError("Error writing document: " + error.message);
+                adminMessage.textContent = 'Error saving post.';
+            }
+        });
+
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                currentUser = user;
+                userId = user.uid;
+                userIdDisplay.textContent = `User ID: ${userId}`;
+                loginMessage.classList.add('hidden');
+                loader.classList.add('hidden');
+                mainContent.classList.remove('hidden');
+
+                if (userId === ADMIN_USER_ID) {
+                    adminPanel.classList.remove('hidden');
+                }
+                
+                // Use onSnapshot to get real-time updates
+                const q = collection(db, `artifacts/${appId}/public/data/blog_posts`);
+                onSnapshot(q, (querySnapshot) => {
+                    const posts = [];
+                    querySnapshot.forEach((doc) => {
+                        posts.push({ id: doc.id, ...doc.data() });
+                    });
+                    posts.sort((a, b) => b.timestamp - a.timestamp); // Sort by timestamp descending
+                    renderPosts(posts);
+                }, (error) => {
+                    showError("Error listening for real-time updates: " + error.message);
+                });
+            } else {
+                loginMessage.classList.remove('hidden');
+                // Attempt to log in
+                await authUser();
+            }
+        });
+
+    </script>
+    
+    <div id="login-message" class="p-4 rounded-xl shadow-md bg-white mt-12 text-center text-gray-600">
+        Authenticating...
+    </div>
+
+    <div id="loader" class="mt-24">
+        <div class="animate-spin rounded-full h-16 w-16 border-t-2 border-b-2 border-gray-900"></div>
+    </div>
+
+    <div id="main-content" class="container mx-auto px-4 py-8 hidden">
+        
+        <!-- Header -->
+        <header class="text-center mb-12">
+            <h1 class="text-5xl font-extrabold text-gray-900 leading-tight mb-2">My Awesome Blog</h1>
+            <p class="text-lg text-gray-500">A place for my thoughts and ideas.</p>
+        </header>
+
+        <div class="mb-4 text-center text-sm text-gray-400">
+            <p id="user-id-display"></p>
+        </div>
+
+        <!-- Admin Panel for adding/editing posts (hidden by default) -->
+        <div id="admin-panel" class="bg-white p-6 rounded-xl shadow-lg mb-8 hidden">
+            <h2 class="text-3xl font-bold text-gray-800 mb-4">Admin Panel</h2>
+            <form id="post-form" class="space-y-4">
+                <p id="admin-message" class="text-red-500 text-sm"></p>
+                <input type="hidden" id="post-id">
+                <div>
+                    <label for="post-title" class="block text-sm font-medium text-gray-700">Title</label>
+                    <input type="text" id="post-title" name="post-title" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
+                </div>
+                <div>
+                    <label for="post-content" class="block text-sm font-medium text-gray-700">Content</label>
+                    <textarea id="post-content" name="post-content" rows="6" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"></textarea>
+                </div>
+                <button type="submit" class="w-full py-2 px-4 border border-transparent rounded-full shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition">Save Post</button>
+            </form>
+        </div>
+
+        <!-- Blog Posts Section -->
+        <div id="blog-posts-container" class="space-y-6">
+            <!-- Blog posts will be dynamically inserted here by JavaScript -->
+        </div>
+
+    </div>
+
+</body>
+</html>
